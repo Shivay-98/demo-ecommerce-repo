@@ -1,0 +1,94 @@
+"""FastAPI application entrypoint for the demo e-commerce checkout service."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Query
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import gateway
+from app.db import engine, get_db, init_db
+from app.models import Payment
+from app.schemas import CheckoutRequest, CheckoutResponse, PaymentRecord
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Initialize schema on startup and dispose database engine on shutdown."""
+    await init_db()
+    try:
+        yield
+    finally:
+        await engine.dispose()
+
+
+app = FastAPI(
+    title="Demo E-Commerce Checkout Service",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+
+@app.get("/health")
+async def health_check() -> dict[str, str]:
+    """Liveness health check endpoint."""
+    return {"status": "ok"}
+
+
+@app.get("/payments", response_model=list[PaymentRecord])
+async def list_payments(
+    idempotency_key: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> list[Payment]:
+    """Return persisted payment records, optionally filtered by idempotency key."""
+    stmt = select(Payment).order_by(Payment.created_at.asc())
+    if idempotency_key is not None:
+        stmt = stmt.where(Payment.idempotency_key == idempotency_key)
+    result = await db.scalars(stmt)
+    return list(result.all())
+
+
+@app.post("/checkout", response_model=CheckoutResponse)
+async def create_checkout(
+    payload: CheckoutRequest,
+    db: AsyncSession = Depends(get_db),
+) -> CheckoutResponse:
+    """Process an order checkout request and record the authorized charge."""
+    existing = await db.scalar(
+        select(Payment).where(Payment.idempotency_key == payload.idempotency_key)
+    )
+    if existing is not None:
+        return CheckoutResponse(
+            status="idempotent",
+            payment_id=existing.id,
+            idempotency_key=existing.idempotency_key,
+            amount_cents=existing.amount_cents,
+        )
+
+    await gateway.authorize_charge(
+        order_id=payload.order_id,
+        amount_cents=payload.amount_cents,
+        currency=payload.currency,
+        idempotency_key=payload.idempotency_key,
+    )
+
+    payment = Payment(
+        order_id=payload.order_id,
+        idempotency_key=payload.idempotency_key,
+        amount_cents=payload.amount_cents,
+        currency=payload.currency.lower(),
+        status="charged",
+    )
+    db.add(payment)
+    await db.commit()
+    await db.refresh(payment)
+
+    return CheckoutResponse(
+        status="charged",
+        payment_id=payment.id,
+        idempotency_key=payment.idempotency_key,
+        amount_cents=payment.amount_cents,
+    )
