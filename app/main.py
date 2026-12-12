@@ -31,7 +31,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-
+# trigger FlowMesh verification
 @app.get("/health")
 async def health_check() -> dict[str, str]:
     """Liveness health check endpoint."""
