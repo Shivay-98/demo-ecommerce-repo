@@ -34,5 +34,16 @@ class Payment(Base):
         default=lambda: datetime.now(timezone.utc),
     )
 
+
+class Product(Base):
+    __tablename__ = "products"
+
+    id: Mapped[str] = mapped_column(
+        String(36),
+        primary_key=True,
+        default=lambda: str(uuid.uuid4()),
+    )
+    sku: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
+    stock: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 # trigger flowmesh pr check
 # trigger flowmesh pr check2

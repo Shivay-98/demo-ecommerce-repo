@@ -5,15 +5,15 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, Query
+from fastapi import Depends, FastAPI, Query , HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import gateway
 from app.db import engine, get_db, init_db
-from app.models import Payment
+from app.models import Payment, Product
 from app.schemas import CheckoutRequest, CheckoutResponse, PaymentRecord
-
+from pydantic import BaseModel
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -93,6 +93,35 @@ async def create_checkout(
         amount_cents=payment.amount_cents,
     )
 
+
+class ReserveRequest(BaseModel):
+    sku: str
+    quantity: int
+
+
+@app.post("/inventory/reserve")
+async def reserve_inventory(
+    payload: ReserveRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    product = await db.scalar(select(Product).where(Product.sku == payload.sku))
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    # Bug 1: No validation against negative/zero quantity
+    # Bug 2: Non-atomic read-modify-write allows concurrent requests to oversell stock
+    if product.stock < payload.quantity:
+        raise HTTPException(status_code=409, detail="Insufficient stock")
+
+    product.stock -= payload.quantity
+    await db.commit()
+    await db.refresh(product)
+
+    return {
+        "sku": product.sku,
+        "reserved": payload.quantity,
+        "remaining_stock": product.stock,
+    }
 # trigger flowmesh pr check
 # trigger flowmesh pr check2
 
