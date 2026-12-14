@@ -122,6 +122,42 @@ async def reserve_inventory(
         "reserved": payload.quantity,
         "remaining_stock": product.stock,
     }
+
+
+    
+class RedeemCouponRequest(BaseModel):
+    code: str
+    order_id: str
+
+
+@app.post("/coupons/redeem")
+async def redeem_coupon(
+    payload: RedeemCouponRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    coupon = await db.scalar(select(Coupon).where(Coupon.code == payload.code))
+    if coupon is None:
+        raise HTTPException(status_code=404, detail="Coupon not found")
+
+    # Bug: Non-atomic check-then-increment across an async yield lets concurrent
+    # requests redeem a single-use coupon multiple times (used_count > max_uses).
+    if coupon.used_count >= coupon.max_uses:
+        raise HTTPException(status_code=409, detail="Coupon usage limit reached")
+
+    # Simulate async fraud / eligibility check before committing
+    await asyncio.sleep(0.05)
+
+    coupon.used_count += 1
+    await db.commit()
+    await db.refresh(coupon)
+
+    return {
+        "code": coupon.code,
+        "order_id": payload.order_id,
+        "discount_cents": coupon.discount_cents,
+        "used_count": coupon.used_count,
+        "max_uses": coupon.max_uses,
+    }
 # trigger flowmesh pr check
 # trigger flowmesh pr check2
 
